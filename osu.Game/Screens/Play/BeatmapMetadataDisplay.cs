@@ -33,6 +33,8 @@ namespace osu.Game.Screens.Play
         private readonly IWorkingBeatmap beatmap;
         private readonly Bindable<IReadOnlyList<Mod>> mods;
         private readonly Drawable logoFacade;
+        private readonly string replayPlayer;
+        private readonly string rulesetName;
         private LoadingSpinner loading;
         private Drawable blockingLoadLayer;
 
@@ -78,10 +80,12 @@ namespace osu.Game.Screens.Play
             }
         }
 
-        public BeatmapMetadataDisplay(IWorkingBeatmap beatmap, Bindable<IReadOnlyList<Mod>> mods, Drawable logoFacade)
+        public BeatmapMetadataDisplay(IWorkingBeatmap beatmap, Bindable<IReadOnlyList<Mod>> mods, Drawable logoFacade, string replayPlayer = null, string rulesetName = null)
         {
             this.beatmap = beatmap;
             this.logoFacade = logoFacade;
+            this.replayPlayer = replayPlayer;
+            this.rulesetName = rulesetName;
 
             this.mods = new Bindable<IReadOnlyList<Mod>>();
             this.mods.BindTo(mods);
@@ -192,41 +196,13 @@ namespace osu.Game.Screens.Play
                                 },
                                 starRatingDisplay = new StarRatingDisplay(default)
                                 {
-                                    Alpha = 0f,
+                                    Alpha = OsuGame.AutoReplayActive ? 1f : 0f,
                                     Anchor = Anchor.TopCentre,
                                     Origin = Anchor.TopCentre,
                                 }
                             }
                         },
-                        new GridContainer
-                        {
-                            Anchor = Anchor.TopCentre,
-                            Origin = Anchor.TopCentre,
-                            AutoSizeAxes = Axes.Both,
-                            RowDimensions = new[]
-                            {
-                                new Dimension(GridSizeMode.AutoSize),
-                                new Dimension(GridSizeMode.AutoSize),
-                            },
-                            ColumnDimensions = new[]
-                            {
-                                new Dimension(GridSizeMode.AutoSize),
-                                new Dimension(GridSizeMode.AutoSize),
-                            },
-                            Content = new[]
-                            {
-                                new Drawable[]
-                                {
-                                    new MetadataLineLabel(BeatmapsetsStrings.ShowInfoSource),
-                                    new MetadataLineInfo(metadata.Source)
-                                },
-                                new Drawable[]
-                                {
-                                    new MetadataLineLabel(CommonStrings.Mapper),
-                                    new MetadataLineInfo(metadata.Author.Username)
-                                }
-                            }
-                        },
+                        createMetadataGrid(metadata),
                         new ModDisplay
                         {
                             Anchor = Anchor.TopCentre,
@@ -251,11 +227,72 @@ namespace osu.Game.Screens.Play
             {
                 starRatingDisplay.Current.Value = d.NewValue;
 
-                versionFlow.AutoSizeDuration = 300;
-                versionFlow.AutoSizeEasing = Easing.OutQuint;
+                if (OsuGame.AutoReplayActive)
+                {
+                    versionFlow.AutoSizeDuration = 0;
+                    starRatingDisplay.Alpha = 1f;
+                }
+                else
+                {
+                    versionFlow.AutoSizeDuration = 300;
+                    versionFlow.AutoSizeEasing = Easing.OutQuint;
 
-                starRatingDisplay.FadeIn(300, Easing.InQuint);
+                    starRatingDisplay.FadeIn(300, Easing.InQuint);
+                }
             }, true);
+        }
+
+        private GridContainer createMetadataGrid(IBeatmapMetadataInfo metadata)
+        {
+            var rows = new List<Drawable[]>
+            {
+                new Drawable[]
+                {
+                    new MetadataLineLabel(BeatmapsetsStrings.ShowInfoSource),
+                    new MetadataLineInfo(metadata.Source)
+                },
+                new Drawable[]
+                {
+                    new MetadataLineLabel(CommonStrings.Mapper),
+                    new MetadataLineInfo(metadata.Author.Username)
+                }
+            };
+
+            if (!string.IsNullOrEmpty(replayPlayer))
+            {
+                rows.Add(new Drawable[]
+                {
+                    new MetadataLineLabel(@"Player"),
+                    new MetadataLineInfo(replayPlayer)
+                });
+            }
+
+            if (!string.IsNullOrEmpty(rulesetName))
+            {
+                rows.Add(new Drawable[]
+                {
+                    new MetadataLineLabel(@"Ruleset"),
+                    new MetadataLineInfo(rulesetName)
+                });
+            }
+
+            var rowDimensions = new Dimension[rows.Count];
+            for (int i = 0; i < rowDimensions.Length; i++)
+                rowDimensions[i] = new Dimension(GridSizeMode.AutoSize);
+
+            return new GridContainer
+            {
+                Anchor = Anchor.TopCentre,
+                Origin = Anchor.TopCentre,
+                AutoSizeAxes = Axes.Both,
+                RowDimensions = rowDimensions,
+                ColumnDimensions = new[]
+                {
+                    new Dimension(GridSizeMode.AutoSize),
+                    new Dimension(GridSizeMode.AutoSize),
+                },
+                Content = rows.ToArray()
+            };
         }
 
         private partial class MetadataLineLabel : OsuSpriteText

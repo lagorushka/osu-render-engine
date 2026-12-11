@@ -243,7 +243,58 @@ namespace osu.Game
         private ScreenStackFooter screenStackFooter;
 
         private readonly string[] args;
+        private readonly string autoReplayPath;
+        private readonly string autoBeatmapPath;
+        private readonly string autoBeatmapMd5;
+        private readonly string autoAudioDevice;
+        private readonly string autoSkinPath;
+        private readonly double? autoVolMaster;
+        private readonly double? autoVolMusic;
+        private readonly double? autoVolEffect;
+        private readonly double? autoVolHitsound;
+        private readonly double? autoDimLevel;
+        private readonly float? autoCursorSize;
+        private readonly bool? autoStoryboard;
+        private readonly bool? autoIgnoreBeatmapSkins;
+        private readonly bool? autoIgnoreBeatmapColours;
+        private readonly bool? autoIgnoreBeatmapHitsounds;
+        private bool isAutoReplay => !string.IsNullOrEmpty(autoReplayPath);
+        private bool autoReplayStarted;
+        private WindowMode? previousWindowMode;
+        public static bool AutoReplayActive { get; private set; }
+        public static bool IsRenderClient { get; private set; }
+        public static string AutoAvatarPath { get; private set; }
+        public static string AutoAvatarUsername { get; private set; }
+        public static osu.Framework.Timing.IClock OfflineRenderClock { get; set; }
+        public static bool OfflineRenderActive => OfflineRenderClock != null;
+        public static bool OfflineRecordingActive { get; private set; }
+        private static OsuGame autoReplayInstance;
 
+        public static void StartOfflineRecording()
+        {
+            if (OfflineRenderActive)
+                OfflineRecordingActive = true;
+        }
+
+        public static void FinishAutoReplay()
+        {
+            var instance = autoReplayInstance;
+            if (instance != null)
+                instance.Schedule(instance.Exit);
+        }
+
+        private sealed class NonDeletingImportTask : ImportTask
+        {
+            public NonDeletingImportTask(string path)
+                : base(path)
+            {
+            }
+
+            public override void DeleteFile()
+            {
+            }
+        }
+		
         private readonly List<OsuFocusedOverlayContainer> focusedOverlays = new List<OsuFocusedOverlayContainer>();
         private readonly List<OverlayContainer> externalOverlays = new List<OverlayContainer>();
 
@@ -261,6 +312,49 @@ namespace osu.Game
         public OsuGame(string[] args = null)
         {
             this.args = args;
+            autoReplayPath = args?
+                .FirstOrDefault(a => a.StartsWith("--auto-replay=", StringComparison.Ordinal))
+                ?.Substring("--auto-replay=".Length)
+                .Trim('"');
+            autoBeatmapPath = args?
+                .FirstOrDefault(a => a.StartsWith("--auto-beatmap=", StringComparison.Ordinal))
+                ?.Substring("--auto-beatmap=".Length)
+                .Trim('"');
+            autoBeatmapMd5 = args?
+                .FirstOrDefault(a => a.StartsWith("--auto-beatmap-md5=", StringComparison.Ordinal))
+                ?.Substring("--auto-beatmap-md5=".Length)
+                .Trim('"')
+                .ToLowerInvariant();
+            autoAudioDevice = args?
+                .FirstOrDefault(a => a.StartsWith("--auto-audio-device=", StringComparison.Ordinal))
+                ?.Substring("--auto-audio-device=".Length)
+                .Trim('"');
+            autoSkinPath = args?
+                .FirstOrDefault(a => a.StartsWith("--auto-skin=", StringComparison.Ordinal))
+                ?.Substring("--auto-skin=".Length)
+                .Trim('"');
+            autoVolMaster = parseVolumeArg(args, "--auto-vol-master=");
+            autoVolMusic = parseVolumeArg(args, "--auto-vol-music=");
+            autoVolEffect = parseVolumeArg(args, "--auto-vol-effect=");
+            autoVolHitsound = parseVolumeArg(args, "--auto-vol-hitsound=");
+            autoDimLevel = parseVolumeArg(args, "--auto-dim=");
+            autoCursorSize = parseFloatArg(args, "--auto-cursor-size=", 0.1f, 2.0f);
+            autoStoryboard = parseBoolArg(args, "--auto-storyboard=");
+            autoIgnoreBeatmapSkins = parseBoolArg(args, "--auto-ignore-beatmap-skins=");
+            autoIgnoreBeatmapColours = parseBoolArg(args, "--auto-ignore-beatmap-colours=");
+            autoIgnoreBeatmapHitsounds = parseBoolArg(args, "--auto-ignore-beatmap-hitsounds=");
+            AutoAvatarPath = args?
+                .FirstOrDefault(a => a.StartsWith("--auto-avatar=", StringComparison.Ordinal))
+                ?.Substring("--auto-avatar=".Length)
+                .Trim('"');
+            AutoAvatarUsername = args?
+                .FirstOrDefault(a => a.StartsWith("--auto-avatar-user=", StringComparison.Ordinal))
+                ?.Substring("--auto-avatar-user=".Length)
+                .Trim('"');
+            AutoReplayActive = isAutoReplay;
+            IsRenderClient = isAutoReplay || (args?.Any(a => a == "--render-client") ?? false);
+            if (isAutoReplay)
+                autoReplayInstance = this;
 
             Logger.NewEntry += forwardGeneralLogToNotifications;
             Logger.NewEntry += forwardTabletLogToNotifications;
@@ -844,7 +938,11 @@ namespace osu.Game
                 databasedScore = ScoreManager.GetScore(score);
             }
             catch (LegacyScoreDecoder.BeatmapNotFoundException notFound)
-            {
+            {if (isAutoReplay)
+                {
+                    failAutoReplay("Карта для этого реплея не установлена в osu!lazer.");
+                    return;
+                }
                 Logger.Log("The replay cannot be played because the beatmap is missing.", LoggingTarget.Information);
 
                 var req = new GetBeatmapRequest(new BeatmapInfo { MD5Hash = notFound.Hash });
@@ -961,6 +1059,17 @@ namespace osu.Game
         {
             if (Host.Window == null)
                 return;
+            if (isAutoReplay)
+            {
+                Host.Window.Title = "osu-bot-render";
+                return;
+            }
+
+            if (IsRenderClient)
+            {
+                Host.Window.Title = "osu! (Render Client)";
+                return;
+            }
 
             string newTitle;
 
@@ -1069,7 +1178,7 @@ namespace osu.Game
             // The next time this is updated is in UpdateAfterChildren, which occurs too late and results
             // in the cursor being shown for a few frames during the intro.
             // This prevents the cursor from showing until we have a screen with CursorVisible = true
-            GlobalCursorDisplay.ShowCursor = menuScreen?.CursorVisible ?? false;
+            GlobalCursorDisplay.ShowCursor = !isAutoReplay && (menuScreen?.CursorVisible ?? false);
 
             // todo: all archive managers should be able to be looped here.
             SkinManager.PostNotification = n => Notifications.Post(n);
@@ -1179,7 +1288,7 @@ namespace osu.Game
                 Margin = new MarginPadding(5),
             }, topMostOverlayContent.Add);
 
-            if (!IsDeployedBuild)
+            if (!IsDeployedBuild && !isAutoReplay)
                 loadComponentSingleFile(devBuildBanner = new DevBuildBanner(), ScreenContainer.Add);
 
             loadComponentSingleFile(osuLogo, _ =>
@@ -1208,8 +1317,15 @@ namespace osu.Game
 
             onScreenDisplay = new OnScreenDisplay();
 
-            onScreenDisplay.BeginTracking(this, frameworkConfig);
-            onScreenDisplay.BeginTracking(this, LocalConfig);
+            if (isAutoReplay)
+            {
+                onScreenDisplay.Alpha = 0;
+            }
+            else
+            {
+                onScreenDisplay.BeginTracking(this, frameworkConfig);
+                onScreenDisplay.BeginTracking(this, LocalConfig);
+            }
 
             loadComponentSingleFile(onScreenDisplay, Add, true);
 
@@ -1227,6 +1343,9 @@ namespace osu.Game
             loadComponentSingleFile(CreateUpdateManager(), Add, true);
 
             // overlay elements
+            if (isAutoReplay)
+                LocalConfig.SetValue(OsuSetting.ShowFirstRunSetup, false);
+
             loadComponentSingleFile(FirstRunOverlay = new FirstRunSetupOverlay(), footerBasedOverlayContent.Add, true);
             loadComponentSingleFile(new ManageCollectionsDialog(), overlayContent.Add, true);
             loadComponentSingleFile(beatmapListing = new BeatmapListingOverlay(), overlayContent.Add, true);
@@ -1315,8 +1434,29 @@ namespace osu.Game
 
             // Importantly, this should be run after binding PostNotification to the import handlers so they can present the import after game startup.
             handleStartupImport();
+            if (!string.IsNullOrEmpty(autoAudioDevice))
+            {
+                applyAutoAudioDevice();
+                Audio.OnNewDevice += _ => Schedule(applyAutoAudioDevice);
+            }
 
             applyConfigMigrations();
+
+            if (isAutoReplay)
+            {
+                FirstRunOverlay?.Hide();
+                Toolbar.Hide();
+                GlobalCursorDisplay.ShowCursor = false;
+                GlobalCursorDisplay.MenuCursor.Alpha = 0;
+                rightFloatingOverlayContent.Alpha = 0;
+                screenStackFooter.Alpha = 0;
+                applyAutoGameplaySettings();
+                applyAutoVolumes();
+                previousWindowMode = frameworkConfig.Get<WindowMode>(FrameworkSetting.WindowMode);
+                frameworkConfig.SetValue(FrameworkSetting.WindowedSize, new System.Drawing.Size(1280, 720));
+                frameworkConfig.SetValue(FrameworkSetting.WindowMode, WindowMode.Windowed);
+                handleAutoReplay();
+            }
 
             string lastVersion = LocalConfig.Get<string>(OsuSetting.Version);
             string version = Version;
@@ -1435,8 +1575,230 @@ namespace osu.Game
 
             if (!((Drawable)currentScreen).IsLoaded || (currentScreen.AllowUserExit && !currentScreen.OnBackButton())) ScreenStack.Exit();
         }
+		
+        private static double? parseVolumeArg(string[] args, string prefix)
+        {
+            string raw = args?
+                .FirstOrDefault(a => a.StartsWith(prefix, StringComparison.Ordinal))
+                ?.Substring(prefix.Length)
+                .Trim('"');
 
-        private void handleStartupImport()
+            if (string.IsNullOrEmpty(raw))
+                return null;
+
+            if (double.TryParse(raw, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double value))
+            {
+                return Math.Clamp(value / 100.0, 0.0, 1.0);
+            }
+
+            return null;
+        }
+
+        private static float? parseFloatArg(string[] args, string prefix, float min, float max)
+        {
+            string raw = args?
+                .FirstOrDefault(a => a.StartsWith(prefix, StringComparison.Ordinal))
+                ?.Substring(prefix.Length)
+                .Trim('"');
+
+            if (string.IsNullOrEmpty(raw))
+                return null;
+
+            if (float.TryParse(raw, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float value))
+                return Math.Clamp(value, min, max);
+
+            return null;
+        }
+
+        private static bool? parseBoolArg(string[] args, string prefix)
+        {
+            string raw = args?
+                .FirstOrDefault(a => a.StartsWith(prefix, StringComparison.Ordinal))
+                ?.Substring(prefix.Length)
+                .Trim('"');
+
+            if (string.IsNullOrEmpty(raw))
+                return null;
+
+            if (raw == "1" || string.Equals(raw, "true", StringComparison.OrdinalIgnoreCase))
+                return true;
+            if (raw == "0" || string.Equals(raw, "false", StringComparison.OrdinalIgnoreCase))
+                return false;
+
+            return null;
+        }
+
+        private void applyAutoGameplaySettings()
+        {
+            LocalConfig.SetValue(OsuSetting.VolumeInactive, 1.0);
+            LocalConfig.SetValue(OsuSetting.ReplayPlaybackControlsExpanded, false);
+            LocalConfig.SetValue(OsuSetting.GameplayLeaderboard, false);
+            LocalConfig.SetValue(OsuSetting.FadePlayfieldWhenHealthLow, false);
+            LocalConfig.SetValue(OsuSetting.HitLighting, false);
+            LocalConfig.SetValue(OsuSetting.DimLevel, autoDimLevel ?? 1.0);
+            LocalConfig.SetValue(OsuSetting.GameplayCursorSize, autoCursorSize ?? 1.0f);
+            LocalConfig.SetValue(OsuSetting.ShowStoryboard, autoStoryboard ?? false);
+            LocalConfig.SetValue(OsuSetting.BeatmapSkins, !(autoIgnoreBeatmapSkins ?? false));
+            LocalConfig.SetValue(OsuSetting.BeatmapColours, !(autoIgnoreBeatmapColours ?? false));
+            LocalConfig.SetValue(OsuSetting.BeatmapHitsounds, !(autoIgnoreBeatmapHitsounds ?? false));
+        }
+
+        private void applyAutoVolumes()
+        {
+            if (autoVolMaster.HasValue)
+            {
+                frameworkConfig.SetValue(FrameworkSetting.VolumeUniversal, autoVolMaster.Value);
+                if (Audio != null)
+                    Audio.Volume.Value = autoVolMaster.Value;
+            }
+
+            if (autoVolMusic.HasValue)
+            {
+                frameworkConfig.SetValue(FrameworkSetting.VolumeMusic, autoVolMusic.Value);
+                if (Audio != null)
+                    Audio.VolumeTrack.Value = autoVolMusic.Value;
+            }
+
+            if (autoVolEffect.HasValue)
+            {
+                frameworkConfig.SetValue(FrameworkSetting.VolumeEffect, autoVolEffect.Value);
+                if (Audio != null)
+                    Audio.VolumeSample.Value = autoVolEffect.Value;
+            }
+
+            if (autoVolHitsound.HasValue)
+                LocalConfig.SetValue(OsuSetting.HitsoundVolume, autoVolHitsound.Value);
+
+            Logger.Log(
+                $"AutoReplay volumes applied: master={Audio?.Volume.Value:P0}, music={Audio?.VolumeTrack.Value:P0}, "
+                + $"hitsounds={LocalConfig.Get<double>(OsuSetting.HitsoundVolume):P0}, effects={Audio?.VolumeSample.Value:P0}",
+                LoggingTarget.Runtime,
+                LogLevel.Important);
+        }
+
+        private void applyAutoAudioDevice()
+        {
+            if (string.IsNullOrEmpty(autoAudioDevice) || Audio == null)
+                return;
+
+            var devices = Audio.AudioDeviceNames.ToList();
+            string matched = devices.FirstOrDefault(d => string.Equals(d, autoAudioDevice, StringComparison.OrdinalIgnoreCase))
+                             ?? devices.FirstOrDefault(d => d.Contains(autoAudioDevice, StringComparison.OrdinalIgnoreCase))
+                             ?? autoAudioDevice;
+
+            if (!string.Equals(Audio.AudioDevice.Value, matched, StringComparison.Ordinal))
+            {
+                Logger.Log($"Render client switching audio device to '{matched}' (requested '{autoAudioDevice}', available: {string.Join(", ", devices)})", LoggingTarget.Runtime, LogLevel.Important);
+                Audio.AudioDevice.Value = matched;
+            }
+        }
+
+        private void handleAutoReplay()
+        {
+            waitForReady(() => this, _ =>
+            {
+                Task.Run(async () =>
+                {
+                    try
+                    {
+                        if (!string.IsNullOrEmpty(autoBeatmapPath) && File.Exists(autoBeatmapPath))
+                        {
+                            bool alreadyInstalled = !string.IsNullOrEmpty(autoBeatmapMd5)
+                                && BeatmapManager.QueryBeatmap(b => b.MD5Hash == autoBeatmapMd5) != null;
+
+                            if (!alreadyInstalled)
+                            {
+                                var importedBeatmap = await BeatmapManager.Import(
+                                    new NonDeletingImportTask(autoBeatmapPath),
+                                    new ImportParameters { Batch = true }
+                                ).ConfigureAwait(false);
+
+                                if (importedBeatmap == null)
+                                    Logger.Log($"Auto-replay beatmap import returned null for {autoBeatmapPath}", LoggingTarget.Information);
+                            }
+                        }
+
+                        Live<SkinInfo> selectedSkin = null;
+
+                        if (!string.IsNullOrEmpty(autoSkinPath))
+                        {
+                            if (string.Equals(autoSkinPath, "default", StringComparison.OrdinalIgnoreCase)
+                                || string.Equals(autoSkinPath, "argon", StringComparison.OrdinalIgnoreCase))
+                            {
+                                selectedSkin = ArgonSkin.CreateInfo().ToLiveUnmanaged();
+                            }
+                            else if (string.Equals(autoSkinPath, "argon_pro", StringComparison.OrdinalIgnoreCase)
+                                     || string.Equals(autoSkinPath, "argon-pro", StringComparison.OrdinalIgnoreCase)
+                                     || string.Equals(autoSkinPath, "argonpro", StringComparison.OrdinalIgnoreCase))
+                            {
+                                selectedSkin = ArgonProSkin.CreateInfo().ToLiveUnmanaged();
+                            }
+                            else if (string.Equals(autoSkinPath, "triangles", StringComparison.OrdinalIgnoreCase))
+                            {
+                                selectedSkin = TrianglesSkin.CreateInfo().ToLiveUnmanaged();
+                            }
+                            else if (string.Equals(autoSkinPath, "classic", StringComparison.OrdinalIgnoreCase))
+                            {
+                                selectedSkin = SkinManager.DefaultClassicSkin.SkinInfo;
+                            }
+                            else if (string.Equals(autoSkinPath, "retro", StringComparison.OrdinalIgnoreCase))
+                            {
+                                selectedSkin = SkinManager.RetroSkin.SkinInfo;
+                            }
+                            else if (File.Exists(autoSkinPath))
+                            {
+                                selectedSkin = await SkinManager.Import(
+                                    new NonDeletingImportTask(autoSkinPath),
+                                    new ImportParameters { Batch = true }
+                                ).ConfigureAwait(false);
+
+                                if (selectedSkin == null)
+                                    Logger.Log($"Auto-replay skin import returned null for {autoSkinPath}", LoggingTarget.Information);
+                            }
+                        }
+
+                        var importedList = await ScoreManager.Import(new ProgressNotification(), new[] { new NonDeletingImportTask(autoReplayPath) }).ConfigureAwait(false);
+                        var imported = importedList.FirstOrDefault();
+
+                        if (imported == null)
+                        {
+                            failAutoReplay("Не удалось импортировать реплей (возможно, карта не установлена в osu!lazer).");
+                            return;
+                        }
+
+                        Schedule(() =>
+                        {
+                            applyAutoGameplaySettings();
+                            applyAutoVolumes();
+
+                            if (selectedSkin != null)
+                                SkinManager.CurrentSkinInfo.Value = selectedSkin;
+
+                            PresentScore(imported.Value, ScorePresentType.Gameplay);
+                        });
+                    }
+                    catch (Exception ex)
+                    {
+                        failAutoReplay($"Ошибка при загрузке реплея: {ex.Message}");
+                    }
+                });
+            });
+        }
+
+        private void failAutoReplay(string reason)
+        {
+            try
+            {
+                File.WriteAllText(autoReplayPath + ".error", reason);
+            }
+            catch
+            {
+            }
+
+            Schedule(Exit);
+        }
+		
+		private void handleStartupImport()
         {
             if (args?.Length > 0)
             {
@@ -1753,6 +2115,15 @@ namespace osu.Game
 
         protected override bool OnExiting()
         {
+            if (isAutoReplay)
+            {
+                OfflineRecordingActive = false;
+
+                if (previousWindowMode.HasValue)
+                    frameworkConfig.SetValue(FrameworkSetting.WindowMode, previousWindowMode.Value);
+
+                return base.OnExiting();
+            }
             if (ScreenStack.CurrentScreen is Loader)
                 return false;
 
@@ -1774,7 +2145,7 @@ namespace osu.Game
 
             adjustGlobalScreenOffset();
 
-            GlobalCursorDisplay.ShowCursor = (ScreenStack.CurrentScreen as IOsuScreen)?.CursorVisible ?? false;
+            GlobalCursorDisplay.ShowCursor = !isAutoReplay && ((ScreenStack.CurrentScreen as IOsuScreen)?.CursorVisible ?? false);
         }
 
         private float horizontalOffsetAdjust;
@@ -1859,12 +2230,32 @@ namespace osu.Game
                 // Handle various configuration updates based on new screen settings.
                 GlobalCursorDisplay.MenuCursor.HideCursorOnNonMouseInput = newScreen.HideMenuCursorOnNonMouseInput;
 
-                if (newScreen.HideOverlaysOnEnter)
+                if (newScreen.HideOverlaysOnEnter || isAutoReplay)
                     CloseAllOverlays();
                 else
                     Toolbar.Show();
 
                 skinEditor.SetTarget(newOsuScreen);
+            }
+            if (isAutoReplay)
+            {
+                if (newScreen is PlayerLoader && !autoReplayStarted)
+                {
+                    autoReplayStarted = true;
+                    // OfflineRecordingActive включит сам PlayerLoader.OnEntering после полной усадки
+                    // фона (blur/dim), звёздности с модами, логотипа и предзагрузки Player.
+                    try { File.WriteAllText(autoReplayPath + ".started", "1"); } catch { }
+                }
+                else if (newScreen is Player && !autoReplayStarted)
+                {
+                    autoReplayStarted = true;
+                    StartOfflineRecording();
+                    try { File.WriteAllText(autoReplayPath + ".started", "1"); } catch { }
+                }
+                else if (autoReplayStarted && newScreen is SoloResultsScreen)
+                {
+                    Scheduler.AddDelayed(Exit, 7500);
+                }
             }
         }
 

@@ -1,4 +1,4 @@
-﻿// Copyright (c) ppy Pty Ltd <contact@ppy.sh>. Licensed under the MIT Licence.
+// Copyright (c) ppy Pty Ltd <contact@ppy.sh>. Licensed under the MIT Licence.
 // See the LICENCE file in the repository root for full licence text.
 
 #nullable disable
@@ -89,11 +89,17 @@ namespace osu.Game.Overlays
         /// Displays the provided <see cref="Toast"/> temporarily.
         /// </summary>
         /// <param name="toast"></param>
-        public void Display(Toast toast) => Schedule(() =>
+        public void Display(Toast toast)
         {
-            box.Child = toast;
-            DisplayTemporarily(box);
-        });
+            if (OsuGame.AutoReplayActive)
+                return;
+
+            Schedule(() =>
+            {
+                box.Child = toast;
+                DisplayTemporarily(box);
+            });
+        }
 
         private void displayTrackedSettingChange(SettingDescription description) => Scheduler.AddOnce(Display, new TrackedSettingToast(description));
 

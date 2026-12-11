@@ -340,6 +340,15 @@ namespace osu.Game.Screens.Menu
 
         protected override void LogoSuspending(OsuLogo logo)
         {
+            if (OsuGame.AutoReplayActive)
+            {
+                logoProxy?.Dispose();
+                logoProxy = null;
+                Buttons.SetOsuLogo(null);
+                logo.ClearTransforms();
+                return;
+            }
+
             var seq = logo.FadeOut(300, Easing.InSine)
                           .ScaleTo(0.2f, 300, Easing.InSine);
 
@@ -361,6 +370,20 @@ namespace osu.Game.Screens.Menu
         public override void OnSuspending(ScreenTransitionEvent e)
         {
             base.OnSuspending(e);
+
+            if (OsuGame.AutoReplayActive)
+            {
+                Buttons.SetOsuLogo(null);
+                this.FinishTransforms(true);
+                this.Alpha = 0;
+                buttonsContainer.Alpha = 0;
+                sideFlashes.Alpha = 0;
+                bottomElementsFlow.Alpha = 0;
+                supporterDisplay.Alpha = 0;
+                songTicker.Alpha = 0;
+                samplePlaybackDisabled.Value = true;
+                return;
+            }
 
             Buttons.State = ButtonSystemState.EnteringMode;
 

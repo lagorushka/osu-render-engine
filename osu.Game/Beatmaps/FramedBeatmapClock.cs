@@ -4,6 +4,7 @@
 using System;
 using System.Diagnostics;
 using System.Linq;
+using System.Reflection;
 using osu.Framework;
 using osu.Framework.Allocation;
 using osu.Framework.Audio;
@@ -75,6 +76,15 @@ namespace osu.Game.Beatmaps
 
             decoupledTrack = new DecouplingFramedClock(source) { AllowDecoupling = requireDecoupling };
 
+            // В оффлайн-рендере привязываем DecouplingFramedClock и InterpolatingFramedClock
+            // к виртуальным часам вместо реального StopwatchClock, чтобы лид-ин и трек не расходились.
+            if (OsuGame.OfflineRenderClock != null)
+            {
+                typeof(DecouplingFramedClock)
+                    .GetField("realtimeReferenceClock", BindingFlags.NonPublic | BindingFlags.Instance)
+                    ?.SetValue(decoupledTrack, OsuGame.OfflineRenderClock);
+            }
+
             // An interpolating clock is used to ensure precise time values even when the host audio subsystem is not reporting
             // high precision times (on windows there's generally only 5-10ms reporting intervals, as an example).
             interpolatedTrack = new InterpolatingFramedClock(decoupledTrack)
@@ -82,9 +92,18 @@ namespace osu.Game.Beatmaps
                 DriftRecoveryHalfLife = 80,
             };
 
+            if (OsuGame.OfflineRenderClock != null)
+            {
+                typeof(InterpolatingFramedClock)
+                    .GetField("realtimeClock", BindingFlags.NonPublic | BindingFlags.Instance)
+                    ?.SetValue(interpolatedTrack, new FramedClock(OsuGame.OfflineRenderClock, processSource: false));
+            }
+
+            IFrameBasedClock baseTrackClock = OsuGame.OfflineRenderClock != null ? decoupledTrack : interpolatedTrack;
+
             if (applyOffsets)
             {
-                platformOffsetClock = new OffsetCorrectionClock(interpolatedTrack);
+                platformOffsetClock = new OffsetCorrectionClock(baseTrackClock);
 
                 onlineOffsetClock = new OffsetCorrectionClock(platformOffsetClock);
 
@@ -96,7 +115,7 @@ namespace osu.Game.Beatmaps
             }
             else
             {
-                finalClockSource = interpolatedTrack;
+                finalClockSource = baseTrackClock;
             }
         }
 
@@ -156,6 +175,12 @@ namespace osu.Game.Beatmaps
                 return;
 
             Debug.Assert(platformOffsetClock != null);
+
+            if (OsuGame.OfflineRenderClock != null)
+            {
+                platformOffsetClock.Offset = 0;
+                return;
+            }
 
             switch (RuntimeInfo.OS)
             {

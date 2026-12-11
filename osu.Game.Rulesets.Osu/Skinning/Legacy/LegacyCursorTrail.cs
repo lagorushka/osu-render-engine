@@ -74,7 +74,8 @@ namespace osu.Game.Rulesets.Osu.Skinning.Legacy
             if (!DisjointTrail || !currentPosition.HasValue)
                 return;
 
-            if (Time.Current - lastTrailTime >= disjoint_trail_time_separation)
+            double separation = OsuGame.OfflineRenderActive ? disjoint_trail_time_separation - 0.01 : disjoint_trail_time_separation;
+            if (Time.Current - lastTrailTime >= separation)
             {
                 lastTrailTime = Time.Current;
                 AddTrail(currentPosition.Value);

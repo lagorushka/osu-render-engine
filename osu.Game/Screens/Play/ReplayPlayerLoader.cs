@@ -1,4 +1,4 @@
-﻿// Copyright (c) ppy Pty Ltd <contact@ppy.sh>. Licensed under the MIT Licence.
+// Copyright (c) ppy Pty Ltd <contact@ppy.sh>. Licensed under the MIT Licence.
 // See the LICENCE file in the repository root for full licence text.
 
 using System;
@@ -10,6 +10,9 @@ namespace osu.Game.Screens.Play
     public partial class ReplayPlayerLoader : PlayerLoader
     {
         public readonly ScoreInfo Score;
+
+        protected override string? ReplayPlayerName => Score?.User?.Username;
+        protected override string? ReplayRulesetName => Score?.Ruleset?.Name;
 
         public ReplayPlayerLoader(Score score)
             : base(() => new ReplayPlayer(score))

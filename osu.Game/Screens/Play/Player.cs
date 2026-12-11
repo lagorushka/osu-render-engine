@@ -11,6 +11,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using JetBrains.Annotations;
 using osu.Framework.Allocation;
+using osu.Framework.Audio;
 using osu.Framework.Bindables;
 using osu.Framework.Extensions;
 using osu.Framework.Graphics;
@@ -156,6 +157,7 @@ namespace osu.Game.Screens.Play
 
         protected SkipOverlay SkipIntroOverlay { get; private set; }
         private SkipOverlay skipOutroOverlay;
+        private BindableDouble autoSkipTrackFade;
 
         protected ScoreProcessor ScoreProcessor { get; private set; }
 
@@ -312,7 +314,7 @@ namespace osu.Game.Screens.Play
             {
                 failAnimationContainer = new FailAnimationContainer(DrawableRuleset)
                 {
-                    OnComplete = onFailComplete,
+                    OnComplete = OnFailComplete,
                     Children = new[]
                     {
                         // underlay and gameplay should have access to the skinning sources.
@@ -529,8 +531,10 @@ namespace osu.Game.Screens.Play
                 },
             };
 
-            if (!Configuration.AllowSkipping || !DrawableRuleset.AllowGameplayOverlays)
+            if (!Configuration.AllowSkipping || !DrawableRuleset.AllowGameplayOverlays || OsuGame.AutoReplayActive)
             {
+                SkipIntroOverlay.Alpha = 0;
+                skipOutroOverlay.Alpha = 0;
                 SkipIntroOverlay.Expire();
                 skipOutroOverlay.Expire();
             }
@@ -988,7 +992,7 @@ namespace osu.Game.Screens.Play
             if (PauseOverlay.State.Value == Visibility.Visible)
                 PauseOverlay.Hide();
 
-            bool restartOnFail = GameplayState.Mods.OfType<IApplicableFailOverride>().Any(m => m.RestartOnFail);
+            bool restartOnFail = !OsuGame.AutoReplayActive && GameplayState.Mods.OfType<IApplicableFailOverride>().Any(m => m.RestartOnFail);
             if (!restartOnFail)
                 failAnimationContainer.Start();
 
@@ -1019,7 +1023,7 @@ namespace osu.Game.Screens.Play
         /// <summary>
         /// Invoked when the fail animation has finished.
         /// </summary>
-        private void onFailComplete()
+        protected virtual void OnFailComplete()
         {
             GameplayClockContainer.Stop();
 
@@ -1175,7 +1179,28 @@ namespace osu.Game.Screens.Play
 
             GameplayClockContainer.Reset(startClock: true);
 
-            if (Configuration.AutomaticallySkipIntro)
+            if (OsuGame.AutoReplayActive)
+            {
+                if (GameplayClockContainer is MasterGameplayClockContainer masterClock
+                    && masterClock.CurrentTime < DrawableRuleset.GameplayStartTime - MasterGameplayClockContainer.MINIMUM_SKIP_TIME)
+                {
+                    PerformIntroSkip(fullLength: true);
+
+                    var track = Beatmap.Value.Track;
+                    autoSkipTrackFade = new BindableDouble(0);
+                    track.AddAdjustment(AdjustableProperty.Volume, autoSkipTrackFade);
+                    this.TransformBindableTo(autoSkipTrackFade, 1.0, 900, Easing.OutCubic)
+                        .OnComplete(_ =>
+                        {
+                            if (autoSkipTrackFade != null)
+                            {
+                                track.RemoveAdjustment(AdjustableProperty.Volume, autoSkipTrackFade);
+                                autoSkipTrackFade = null;
+                            }
+                        });
+                }
+            }
+            else if (Configuration.AutomaticallySkipIntro)
                 SkipIntroOverlay.SkipWhenReady();
         }
 
@@ -1186,6 +1211,11 @@ namespace osu.Game.Screens.Play
             screenSuspension?.RemoveAndDisposeImmediately();
 
             // If these are not disposed, audio volume dimming can get stuck.
+            if (autoSkipTrackFade != null)
+            {
+                Beatmap.Value?.Track?.RemoveAdjustment(AdjustableProperty.Volume, autoSkipTrackFade);
+                autoSkipTrackFade = null;
+            }
             retryOverlay?.RemoveAndDisposeImmediately();
             exitOverlay?.RemoveAndDisposeImmediately();
 

@@ -1,4 +1,4 @@
-﻿// Copyright (c) ppy Pty Ltd <contact@ppy.sh>. Licensed under the MIT Licence.
+// Copyright (c) ppy Pty Ltd <contact@ppy.sh>. Licensed under the MIT Licence.
 // See the LICENCE file in the repository root for full licence text.
 
 #nullable disable
@@ -84,7 +84,9 @@ namespace osu.Game.Rulesets.Osu.UI.Cursor
         public CursorTrail()
         {
             // as we are currently very dependent on having a running clock, let's make our own clock for the time being.
-            Clock = new FramedClock();
+            Clock = OsuGame.OfflineRenderClock != null
+                ? new FramedClock(OsuGame.OfflineRenderClock, processSource: false)
+                : new FramedClock();
 
             RelativeSizeAxes = Axes.Both;
 

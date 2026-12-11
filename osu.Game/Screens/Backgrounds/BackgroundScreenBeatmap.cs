@@ -113,7 +113,10 @@ namespace osu.Game.Screens.Backgrounds
             }
 
             b.Depth = newDepth;
-            b.FadeInFromZero(500, Easing.OutQuint);
+            if (OsuGame.AutoReplayActive)
+                b.Alpha = 1;
+            else
+                b.FadeInFromZero(500, Easing.OutQuint);
             dimmable.Background = Background = b;
         }
 

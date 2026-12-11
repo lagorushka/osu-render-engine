@@ -1,4 +1,4 @@
-﻿// Copyright (c) ppy Pty Ltd <contact@ppy.sh>. Licensed under the MIT Licence.
+// Copyright (c) ppy Pty Ltd <contact@ppy.sh>. Licensed under the MIT Licence.
 // See the LICENCE file in the repository root for full licence text.
 
 using System;
@@ -54,7 +54,7 @@ namespace osu.Game.Screens.Play
 
         protected const double CONTENT_OUT_DURATION = 300;
 
-        protected virtual double PlayerPushDelay => 1800 + disclaimers.Count * 500;
+        protected virtual double PlayerPushDelay => (OsuGame.AutoReplayActive ? (OsuGame.OfflineRenderActive ? 3400 : 2800) : 1800) + disclaimers.Count * 500;
 
         public override bool HideOverlaysOnEnter => hideOverlays;
 
@@ -74,6 +74,9 @@ namespace osu.Game.Screens.Play
         protected override UserActivity? InitialActivity => null;
 
         protected BeatmapMetadataDisplay MetadataInfo { get; private set; } = null!;
+
+        protected virtual string? ReplayPlayerName => null;
+        protected virtual string? ReplayRulesetName => null;
 
         /// <summary>
         /// A fill flow containing the player settings groups, exposed for the ability to hide it from inheritors of the player loader.
@@ -129,20 +132,22 @@ namespace osu.Game.Screens.Play
 
                 backgroundBrightnessReduction = value;
 
-                ApplyToBackground(b => b.FadeColour(OsuColour.Gray(backgroundBrightnessReduction ? 0.8f : 1), 200));
+                ApplyToBackground(b => b.FadeColour(OsuColour.Gray(backgroundBrightnessReduction ? 0.8f : 1), OsuGame.AutoReplayActive ? 0 : 200));
             }
         }
 
         protected virtual bool ReadyForGameplay =>
-            (!WindowShouldBeActiveForGameplayStart || host.IsActive.Value) &&
-            // not ready if the user is hovering one of the panes (logo is excluded), unless they are idle.
-            (IsHovered || osuLogo?.IsHovered == true || idleTracker.IsIdle.Value)
-            // not ready if the user is dragging a slider or otherwise.
-            && (inputManager.DraggedDrawable == null || inputManager.DraggedDrawable is OsuLogo)
-            // not ready if a focused overlay is visible, like settings.
-            && inputManager.FocusedDrawable is not OsuFocusedOverlayContainer
-            // or if a child of a focused overlay is focused, like settings' search textbox.
-            && inputManager.FocusedDrawable?.FindClosestParent<OsuFocusedOverlayContainer>() == null;
+            OsuGame.AutoReplayActive || (
+                (!WindowShouldBeActiveForGameplayStart || host.IsActive.Value) &&
+                // not ready if the user is hovering one of the panes (logo is excluded), unless they are idle.
+                (IsHovered || osuLogo?.IsHovered == true || idleTracker.IsIdle.Value)
+                // not ready if the user is dragging a slider or otherwise.
+                && (inputManager.DraggedDrawable == null || inputManager.DraggedDrawable is OsuLogo)
+                // not ready if a focused overlay is visible, like settings.
+                && inputManager.FocusedDrawable is not OsuFocusedOverlayContainer
+                // or if a child of a focused overlay is focused, like settings' search textbox.
+                && inputManager.FocusedDrawable?.FindClosestParent<OsuFocusedOverlayContainer>() == null
+            );
 
         private bool holdForMenuExitButton => !AllowUserExit;
 
@@ -217,7 +222,7 @@ namespace osu.Game.Screens.Play
                     RelativeSizeAxes = Axes.Both,
                 }).WithChildren(new Drawable[]
                 {
-                    MetadataInfo = new BeatmapMetadataDisplay(Beatmap.Value, Mods, content.LogoFacade)
+                    MetadataInfo = new BeatmapMetadataDisplay(Beatmap.Value, Mods, content.LogoFacade, ReplayPlayerName, ReplayRulesetName)
                     {
                         Alpha = 0,
                         Anchor = Anchor.Centre,
@@ -375,12 +380,45 @@ namespace osu.Game.Screens.Play
             disclaimers.MoveToX(-disclaimers.DrawWidth);
             sideContent.MoveToX(sideContent.DrawWidth);
 
-            content.ScaleTo(0.7f);
+            if (OsuGame.AutoReplayActive)
+            {
+                sideContent.Alpha = 0;
+                content.ScaleTo(1f);
+                content.Alpha = 1f;
+                MetadataInfo.Alpha = 1f;
+                contentIn(0);
 
-            const double metadata_delay = 500;
+                if (OsuGame.OfflineRenderActive)
+                {
+                    double enterTime = Clock.CurrentTime;
+                    ScheduledDelegate? waitReady = null;
+                    waitReady = Scheduler.AddDelayed(() =>
+                    {
+                        if (!this.IsCurrentScreen() || OsuGame.OfflineRecordingActive)
+                        {
+                            waitReady?.Cancel();
+                            return;
+                        }
 
-            MetadataInfo.Delay(metadata_delay).FadeIn(500, Easing.OutQuint);
-            contentIn(metadata_delay + 250);
+                        double elapsed = Clock.CurrentTime - enterTime;
+                        bool settled = elapsed >= 650 && (CurrentPlayer?.LoadState == LoadState.Ready || elapsed >= 1500);
+                        if (settled)
+                        {
+                            OsuGame.StartOfflineRecording();
+                            waitReady?.Cancel();
+                        }
+                    }, 0, repeat: true);
+                }
+            }
+            else
+            {
+                content.ScaleTo(0.7f);
+
+                const double metadata_delay = 500;
+
+                MetadataInfo.Delay(metadata_delay).FadeIn(500, Easing.OutQuint);
+                contentIn(metadata_delay + 250);
+            }
 
             // after an initial delay, start the debounced load check.
             // this will continue to execute even after resuming back on restart.
@@ -454,6 +492,15 @@ namespace osu.Game.Screens.Play
             base.LogoArriving(logo, resuming);
 
             osuLogo = logo;
+
+            if (OsuGame.AutoReplayActive)
+            {
+                logo.FinishTransforms();
+                logo.ScaleTo(new Vector2(0.15f));
+                logo.FadeIn();
+                logoTracking = content.StartTracking(logo, 0, Easing.None);
+                return;
+            }
 
             const double duration = 300;
 
@@ -612,21 +659,31 @@ namespace osu.Game.Screens.Play
             }
             else
             {
-                content.FadeInFromZero(500, Easing.OutQuint);
-
-                content
-                    .ScaleTo(0.7f)
-                    .ScaleTo(1, 650, Easing.OutQuint)
-                    .Then()
-                    .Schedule(prepareNewPlayer);
-
-                using (BeginDelayedSequence(delayBeforeSideDisplays))
+                if (OsuGame.AutoReplayActive)
                 {
-                    sideContent.FadeInFromZero(500, Easing.Out)
-                               .MoveToX(0, 500, Easing.OutQuint);
+                    content.ScaleTo(1f);
+                    content.Alpha = 1f;
+                    sideContent.Alpha = 0;
+                    Schedule(prepareNewPlayer);
+                }
+                else
+                {
+                    content.FadeInFromZero(500, Easing.OutQuint);
 
-                    disclaimers.FadeInFromZero(500, Easing.Out)
-                               .MoveToX(0, 500, Easing.OutQuint);
+                    content
+                        .ScaleTo(0.7f)
+                        .ScaleTo(1, 650, Easing.OutQuint)
+                        .Then()
+                        .Schedule(prepareNewPlayer);
+
+                    using (BeginDelayedSequence(delayBeforeSideDisplays))
+                    {
+                        sideContent.FadeInFromZero(500, Easing.Out)
+                                   .MoveToX(0, 500, Easing.OutQuint);
+
+                        disclaimers.FadeInFromZero(500, Easing.Out)
+                                   .MoveToX(0, 500, Easing.OutQuint);
+                    }
                 }
             }
 
@@ -639,7 +696,7 @@ namespace osu.Game.Screens.Play
             lowPassFilter.CutoffTo(1000, 650, Easing.OutQuint);
             highPassFilter.CutoffTo(300).Then().CutoffTo(0, 1250); // 1250 is to line up with the appearance of MetadataInfo (750 delay + 500 fade-in)
 
-            ApplyToBackground(b => b.FadeColour(Color4.White, 800, Easing.OutQuint));
+            ApplyToBackground(b => b.FadeColour(Color4.White, OsuGame.AutoReplayActive ? 0 : 800, Easing.OutQuint));
         }
 
         protected virtual void ContentOut()

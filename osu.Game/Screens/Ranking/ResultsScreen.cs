@@ -148,7 +148,7 @@ namespace osu.Game.Screens.Ranking
                                 Anchor = Anchor.BottomLeft,
                                 Origin = Anchor.BottomLeft,
                                 RelativeSizeAxes = Axes.X,
-                                Height = TwoLayerButton.SIZE_EXTENDED.Y,
+                                Height = OsuGame.AutoReplayActive ? 0 : TwoLayerButton.SIZE_EXTENDED.Y,
                                 Alpha = 0,
                                 Children = new Drawable[]
                                 {
@@ -242,6 +242,18 @@ namespace osu.Game.Screens.Ranking
             fetchScores(null);
         }
 
+        internal void ShowAutoReplayStatistics()
+        {
+            if (!OsuGame.AutoReplayActive || !this.IsCurrentScreen() || SelectedScore.Value == null)
+                return;
+
+            if (StatisticsPanel.State.Value != Visibility.Visible
+                && ScorePanelList.GetPanelForScore(SelectedScore.Value) != null)
+            {
+                StatisticsPanel.Show();
+            }
+        }
+
         protected override void Update()
         {
             base.Update();
@@ -258,6 +270,9 @@ namespace osu.Game.Screens.Ranking
 
         public void PlayApplause(ScoreRank rank)
         {
+            if (OsuGame.AutoReplayActive)
+                return;
+
             const double applause_volume = 0.8f;
 
             if (!this.IsCurrentScreen())
@@ -400,7 +415,10 @@ namespace osu.Game.Screens.Ranking
                 b.FadeColour(OsuColour.Gray(0.5f), 250);
             });
 
-            bottomPanel.FadeTo(1, 250);
+            if (!OsuGame.AutoReplayActive)
+                bottomPanel.FadeTo(1, 250);
+            else
+                bottomPanel.Alpha = 0;
 
             popInSample?.Play();
         }

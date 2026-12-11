@@ -1,4 +1,4 @@
-﻿// Copyright (c) ppy Pty Ltd <contact@ppy.sh>. Licensed under the MIT Licence.
+// Copyright (c) ppy Pty Ltd <contact@ppy.sh>. Licensed under the MIT Licence.
 // See the LICENCE file in the repository root for full licence text.
 
 using System;
@@ -44,6 +44,15 @@ namespace osu.Game.Screens.Play
         private bool isAutoplayPlayback => GameplayState.Mods.OfType<ModAutoplay>().Any();
 
         private double? lastFrameTime;
+        private double? zeroHealthStartTime;
+        private bool autoFailTriggered;
+
+        private bool isFailedReplay =>
+            Score != null && (
+                !Score.ScoreInfo.Passed
+                || Score.ScoreInfo.Rank == ScoreRank.F
+                || (lastFrameTime.HasValue && lastFrameTime.Value < GameplayState.Beatmap.GetLastObjectTime() - 1000)
+            );
 
         private double userPlaybackRateBeforeFastForward;
 
@@ -58,6 +67,11 @@ namespace osu.Game.Screens.Play
             if (isAutoplayPlayback)
                 return base.CheckModsAllowFailure();
 
+            // В режиме авторендера для сфейленного реплея фейлим сразу при падении HP до 0,
+            // не дожидаясь хвостовых кадров курсора (lastFrameTime).
+            if (OsuGame.AutoReplayActive && isFailedReplay)
+                return base.CheckModsAllowFailure();
+
             // non-autoplay replays should be able to fail, but only after they've exhausted their frames.
             // note that the rank isn't checked here - that's because it is generally unreliable.
             // stable replays, as well as lazer replays recorded prior to https://github.com/ppy/osu/pull/28058,
@@ -69,6 +83,33 @@ namespace osu.Game.Screens.Play
             return false;
         }
 
+        protected override void Update()
+        {
+            base.Update();
+
+            if (OsuGame.AutoReplayActive
+                && !autoFailTriggered
+                && !GameplayState.HasFailed
+                && !GameplayState.HasPassed
+                && isFailedReplay)
+            {
+                if (HealthProcessor.Health.Value <= HealthProcessor.Health.MinValue + 1e-6)
+                {
+                    zeroHealthStartTime ??= Clock.CurrentTime;
+
+                    if (Clock.CurrentTime - zeroHealthStartTime.Value >= 150)
+                    {
+                        autoFailTriggered = true;
+                        HealthProcessor.TriggerFailure();
+                    }
+                }
+                else
+                {
+                    zeroHealthStartTime = null;
+                }
+            }
+        }
+
         public ReplayPlayer(Score score, PlayerConfiguration? configuration = null)
             : this((_, _) => score, configuration)
         {
@@ -78,7 +119,7 @@ namespace osu.Game.Screens.Play
             : base(configuration)
         {
             this.createScore = createScore;
-            Configuration.ShowLeaderboard = true;
+            Configuration.ShowLeaderboard = !OsuGame.AutoReplayActive;
         }
 
         /// <summary>
@@ -108,23 +149,29 @@ namespace osu.Game.Screens.Play
 
             ReplayOverlay.Settings.AddAtStart(playbackSettings);
 
-            OsuTextFlowContainer message = new OsuTextFlowContainer(cp => cp.Font = OsuFont.Style.Body) { AutoSizeAxes = Axes.Both };
-            message.AddText("Watching ");
-            message.AddText(Score.ScoreInfo.User.Username, s => s.Font = s.Font.With(weight: FontWeight.SemiBold));
-            message.AddText(" play ");
-            message.AddText(Beatmap.Value.BeatmapInfo.GetDisplayTitleRomanisable(), s => s.Font = s.Font.With(weight: FontWeight.SemiBold));
-            message.AddText(" on ");
-            message.AddArbitraryDrawable(new PlayedOnText(Score.ScoreInfo.Date, false)
-            {
-                Font = OsuFont.Style.Body.With(weight: FontWeight.SemiBold),
-            });
+            if (OsuGame.AutoReplayActive)
+                ReplayOverlay.Settings.Alpha = 0;
 
-            ReplayOverlay.SetMessage(new ScrollingMessage(message)
+            if (!OsuGame.AutoReplayActive)
             {
-                Y = 96,
-                Anchor = Anchor.TopCentre,
-                Origin = Anchor.TopCentre,
-            });
+                OsuTextFlowContainer message = new OsuTextFlowContainer(cp => cp.Font = OsuFont.Style.Body) { AutoSizeAxes = Axes.Both };
+                message.AddText("Watching ");
+                message.AddText(Score.ScoreInfo.User.Username, s => s.Font = s.Font.With(weight: FontWeight.SemiBold));
+                message.AddText(" play ");
+                message.AddText(Beatmap.Value.BeatmapInfo.GetDisplayTitleRomanisable(), s => s.Font = s.Font.With(weight: FontWeight.SemiBold));
+                message.AddText(" on ");
+                message.AddArbitraryDrawable(new PlayedOnText(Score.ScoreInfo.Date, false)
+                {
+                    Font = OsuFont.Style.Body.With(weight: FontWeight.SemiBold),
+                });
+
+                ReplayOverlay.SetMessage(new ScrollingMessage(message)
+                {
+                    Y = 96,
+                    Anchor = Anchor.TopCentre,
+                    Origin = Anchor.TopCentre,
+                });
+            }
 
             RulesetSkinProvidingContainer rulesetSkinProvider;
             AddInternal(rulesetSkinProvider = new RulesetSkinProvidingContainer(GameplayState.Ruleset, GameplayState.Beatmap, Beatmap.Value.Skin)
@@ -239,9 +286,40 @@ namespace osu.Game.Screens.Play
 
         protected override void PerformFail()
         {
+            if (OsuGame.AutoReplayActive)
+            {
+                // Во время авторендера проигрываем полноценную анимацию рассыпания карты
+                // без плашки "Player failed" / кнопки "Go to results".
+                base.PerformFail();
+                return;
+            }
+
             // base logic intentionally suppressed - we have our own custom fail interaction
             ScoreProcessor.FailScore(Score.ScoreInfo);
+
             failIndicator!.Display();
+        }
+
+        protected override void OnFailComplete()
+        {
+            if (OsuGame.AutoReplayActive)
+            {
+                GameplayClockContainer.Stop();
+
+                if (this.IsCurrentScreen())
+                {
+                    ValidForResume = false;
+                    this.Push(new SoloResultsScreen(Score.ScoreInfo));
+                }
+                else
+                {
+                    OsuGame.FinishAutoReplay();
+                }
+
+                return;
+            }
+
+            base.OnFailComplete();
         }
 
         public override void OnSuspending(ScreenTransitionEvent e)

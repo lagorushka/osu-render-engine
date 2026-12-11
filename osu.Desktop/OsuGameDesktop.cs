@@ -143,12 +143,14 @@ namespace osu.Desktop
 
             base.LoadComplete();
 
-            LoadComponentAsync(new DiscordRichPresence(), Add);
+            if (!IsRenderClient)
+                LoadComponentAsync(new DiscordRichPresence(), Add);
 
             switch (RuntimeInfo.OS)
             {
                 case RuntimeInfo.Platform.Windows:
-                    LoadComponentAsync(new GameplayWinKeyBlocker(), Add);
+                    if (!IsRenderClient)
+                        LoadComponentAsync(new GameplayWinKeyBlocker(), Add);
                     break;
 
                 case RuntimeInfo.Platform.macOS when !IsPackageManaged && IsDeployedBuild:
@@ -159,8 +161,11 @@ namespace osu.Desktop
 
             LoadComponentAsync(new ElevatedPrivilegesChecker(), Add);
 
-            osuSchemeLinkIPCChannel = new OsuSchemeLinkIPCChannel(Host, this);
-            archiveImportIPCChannel = new ArchiveImportIPCChannel(Host, this);
+            if (!IsRenderClient)
+            {
+                osuSchemeLinkIPCChannel = new OsuSchemeLinkIPCChannel(Host, this);
+                archiveImportIPCChannel = new ArchiveImportIPCChannel(Host, this);
+            }
         }
 
         public override void SetHost(GameHost host)

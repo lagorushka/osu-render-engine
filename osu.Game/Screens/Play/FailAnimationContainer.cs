@@ -6,6 +6,7 @@ using System.Collections.Generic;
 using ManagedBass.Fx;
 using osu.Framework.Allocation;
 using osu.Framework.Audio;
+using osu.Framework.Audio.Sample;
 using osu.Framework.Audio.Track;
 using osu.Framework.Bindables;
 using osu.Framework.Extensions.Color4Extensions;
@@ -50,6 +51,8 @@ namespace osu.Game.Screens.Play
         private const float duration = 2500;
 
         private SkinnableSound failSample = null!;
+        private Sample? defaultFailSample;
+        private SampleChannel? defaultFailChannel;
 
         [Resolved]
         private OsuConfigManager config { get; set; } = null!;
@@ -78,6 +81,7 @@ namespace osu.Game.Screens.Play
         {
             track = beatmap.Value.Track;
             AddInternal(failSample = new SkinnableSound(new SampleInfo("Gameplay/failsound")));
+            defaultFailSample = audio.Samples.Get("Gameplay/failsound");
 
             AddRangeInternal(new Drawable[]
             {
@@ -124,7 +128,10 @@ namespace osu.Game.Screens.Play
 
             failHighPassFilter.CutoffTo(300);
             failLowPassFilter.CutoffTo(300, duration, Easing.OutCubic);
-            failSample.Play();
+            if (OsuGame.AutoReplayActive && defaultFailSample != null)
+                defaultFailChannel = defaultFailSample.Play();
+            else
+                failSample.Play();
 
             track.AddAdjustment(AdjustableProperty.Frequency, trackFreq);
             track.AddAdjustment(AdjustableProperty.Volume, volumeAdjustment);
@@ -158,6 +165,7 @@ namespace osu.Game.Screens.Play
         public void Stop()
         {
             failSample.Stop();
+            defaultFailChannel?.Stop();
             removeFilters();
         }
 

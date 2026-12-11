@@ -1,4 +1,4 @@
-﻿// Copyright (c) ppy Pty Ltd <contact@ppy.sh>. Licensed under the MIT Licence.
+// Copyright (c) ppy Pty Ltd <contact@ppy.sh>. Licensed under the MIT Licence.
 // See the LICENCE file in the repository root for full licence text.
 
 using osu.Framework.Graphics;
@@ -45,7 +45,7 @@ namespace osu.Game.Users.Drawables
 
         public bool DelayedLoad = true;
 
-        protected override double LoadDelay => DelayedLoad ? 200 : 0;
+        protected override double LoadDelay => (OsuGame.AutoReplayActive && !string.IsNullOrEmpty(OsuGame.AutoAvatarPath)) ? 0 : (DelayedLoad ? 200 : 0);
 
         private readonly bool isInteractive;
         private readonly bool showGuestOnNull;

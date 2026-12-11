@@ -1,10 +1,11 @@
-﻿// Copyright (c) ppy Pty Ltd <contact@ppy.sh>. Licensed under the MIT Licence.
+// Copyright (c) ppy Pty Ltd <contact@ppy.sh>. Licensed under the MIT Licence.
 // See the LICENCE file in the repository root for full licence text.
 
 using System;
 using System.IO;
 using System.Runtime.Versioning;
 using osu.Desktop.LegacyIpc;
+using osu.Desktop.RenderEngine;
 using osu.Desktop.Windows;
 using osu.Framework;
 using osu.Framework.Development;
@@ -76,18 +77,29 @@ namespace osu.Desktop
 
             string gameName = base_game_name;
             bool tournamentClient = false;
+            bool renderClient = false;
+            string? profileName = null;
 
             foreach (string arg in args)
             {
-                string[] split = arg.Split('=');
-
-                string key = split[0];
-                string val = split.Length > 1 ? split[1] : string.Empty;
+                int eqIndex = arg.IndexOf('=');
+                string key = eqIndex >= 0 ? arg.Substring(0, eqIndex) : arg;
+                string val = eqIndex >= 0 ? arg.Substring(eqIndex + 1).Trim('"') : string.Empty;
 
                 switch (key)
                 {
                     case "--tournament":
                         tournamentClient = true;
+                        break;
+
+                    case "--render-client":
+                    case "--auto-replay":
+                        renderClient = true;
+                        break;
+
+                    case "--profile-name":
+                        if (!string.IsNullOrWhiteSpace(val))
+                            profileName = val;
                         break;
 
                     case "--debug-client-id":
@@ -102,28 +114,41 @@ namespace osu.Desktop
                 }
             }
 
+            OfflineRenderOptions? offlineOptions = OfflineRenderOptions.TryParse(args);
+            if (offlineOptions != null)
+                renderClient = true;
+
+            if (renderClient)
+            {
+                gameName = !string.IsNullOrWhiteSpace(profileName) ? profileName : $"{base_game_name}-bot-render";
+                bool autoReplay = Array.Exists(args, a => a.StartsWith("--auto-replay=", StringComparison.Ordinal));
+                ensureRenderClientConfig(gameName, autoReplay);
+            }
+
             var hostOptions = new HostOptions
             {
-                IPCPipeName = !tournamentClient ? OsuGame.IPC_PIPE_NAME : null,
-                FriendlyGameName = OsuGameBase.GAME_NAME,
+                IPCPipeName = (!tournamentClient && !renderClient) ? OsuGame.IPC_PIPE_NAME : null,
+                FriendlyGameName = renderClient ? $"{OsuGameBase.GAME_NAME} (Render Client)" : OsuGameBase.GAME_NAME,
             };
 
-            using (DesktopGameHost host = Host.GetSuitableDesktopHost(gameName, hostOptions))
+            using (DesktopGameHost host = offlineOptions != null && OperatingSystem.IsWindows()
+                       ? new OfflineRenderGameHost(gameName, hostOptions, offlineOptions)
+                       : Host.GetSuitableDesktopHost(gameName, hostOptions))
             {
                 if (!host.IsPrimaryInstance)
                 {
-                    if (trySendIPCMessage(host, cwd, args))
+                    if (!renderClient && trySendIPCMessage(host, cwd, args))
                         return;
 
-                    // we want to allow multiple instances to be started when in debug.
-                    if (!DebugUtils.IsDebugBuild)
+                    // we want to allow multiple instances to be started when in debug or isolated render client mode.
+                    if (!DebugUtils.IsDebugBuild && !renderClient)
                     {
                         Logger.Log(@"osu! does not support multiple running instances.", LoggingTarget.Runtime, LogLevel.Error);
                         return;
                     }
                 }
 
-                if (host.IsPrimaryInstance)
+                if (host.IsPrimaryInstance && !renderClient && !tournamentClient)
                 {
                     try
                     {
@@ -147,6 +172,71 @@ namespace osu.Desktop
                         EnableWebSocketServer = Environment.GetEnvironmentVariable("OSU_WEBSOCKET_SERVER") == "1",
                     });
                 }
+            }
+        }
+
+        private static void ensureRenderClientConfig(string gameName, bool forceWindowed720p)
+        {
+            if (!OperatingSystem.IsWindows())
+                return;
+
+            try
+            {
+                string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), gameName);
+                Directory.CreateDirectory(dir);
+                string configPath = Path.Combine(dir, "framework.ini");
+
+                var desired = new System.Collections.Generic.Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+                {
+                    ["Renderer"] = "OpenGL",
+                };
+
+                if (forceWindowed720p)
+                {
+                    desired["WindowMode"] = "Windowed";
+                    desired["WindowedSize"] = "1280x720";
+                }
+
+                var lines = File.Exists(configPath)
+                    ? new System.Collections.Generic.List<string>(File.ReadAllLines(configPath))
+                    : new System.Collections.Generic.List<string>();
+
+                var seen = new System.Collections.Generic.HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                bool changed = !File.Exists(configPath);
+
+                for (int i = 0; i < lines.Count; i++)
+                {
+                    int eq = lines[i].IndexOf('=');
+                    if (eq <= 0)
+                        continue;
+
+                    string key = lines[i].Substring(0, eq).Trim();
+                    if (desired.TryGetValue(key, out string? wantedVal))
+                    {
+                        seen.Add(key);
+                        string currentVal = lines[i].Substring(eq + 1).Trim();
+                        if (!string.Equals(currentVal, wantedVal, StringComparison.OrdinalIgnoreCase))
+                        {
+                            lines[i] = $"{key} = {wantedVal}";
+                            changed = true;
+                        }
+                    }
+                }
+
+                foreach (var kv in desired)
+                {
+                    if (!seen.Contains(kv.Key))
+                    {
+                        lines.Add($"{kv.Key} = {kv.Value}");
+                        changed = true;
+                    }
+                }
+
+                if (changed)
+                    File.WriteAllLines(configPath, lines);
+            }
+            catch
+            {
             }
         }
 

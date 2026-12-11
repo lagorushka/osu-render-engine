@@ -1,4 +1,4 @@
-﻿// Copyright (c) ppy Pty Ltd <contact@ppy.sh>. Licensed under the MIT Licence.
+// Copyright (c) ppy Pty Ltd <contact@ppy.sh>. Licensed under the MIT Licence.
 // See the LICENCE file in the repository root for full licence text.
 
 #nullable disable
@@ -52,12 +52,17 @@ namespace osu.Game.Screens
 
         public override void OnEntering(ScreenTransitionEvent e)
         {
-            if (AnimateEntry)
+            if (AnimateEntry && !OsuGame.AutoReplayActive)
             {
                 this.FadeOut();
                 this.FadeIn(TRANSITION_LENGTH, Easing.InOutQuart);
                 this.MoveToX(x_movement_amount);
                 this.MoveToX(0, TRANSITION_LENGTH, Easing.InOutQuart);
+            }
+            else if (OsuGame.AutoReplayActive)
+            {
+                this.Alpha = 1;
+                this.X = 0;
             }
 
             base.OnEntering(e);

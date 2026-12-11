@@ -64,7 +64,7 @@ namespace osu.Game.Graphics.Cursor
             var lastMouseSource = inputManager.CurrentState.Mouse.LastSource;
             bool hasValidInput = lastMouseSource != null && (showDuringTouch.Value || lastMouseSource is not ISourcedFromTouch);
 
-            if (!hasValidInput || !ShowCursor)
+            if (!hasValidInput || !ShowCursor || OsuGame.AutoReplayActive)
             {
                 currentOverrideProvider?.Cursor?.Hide();
                 currentOverrideProvider = null;

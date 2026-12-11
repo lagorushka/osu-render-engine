@@ -325,12 +325,19 @@ namespace osu.Game.Screens.Ranking.Expanded.Accuracy
                         {
                             isTicking = false;
                             rankImpactSound!.Play();
+
+                            if (OsuGame.AutoReplayActive)
+                                resultsScreen?.ShowAutoReplayStatistics();
                         });
 
                         const double applause_pre_delay = 545f;
 
                         using (BeginDelayedSequence(applause_pre_delay))
                             Schedule(() => resultsScreen?.PlayApplause(score.Rank));
+                    }
+                    else if (OsuGame.AutoReplayActive)
+                    {
+                        Schedule(() => resultsScreen?.ShowAutoReplayStatistics());
                     }
                 }
 
