@@ -1453,7 +1453,8 @@ namespace osu.Game
                 applyAutoGameplaySettings();
                 applyAutoVolumes();
                 previousWindowMode = frameworkConfig.Get<WindowMode>(FrameworkSetting.WindowMode);
-                frameworkConfig.SetValue(FrameworkSetting.WindowedSize, new System.Drawing.Size(1280, 720));
+                if (!OfflineRenderActive)
+                    frameworkConfig.SetValue(FrameworkSetting.WindowedSize, new System.Drawing.Size(1280, 720));
                 frameworkConfig.SetValue(FrameworkSetting.WindowMode, WindowMode.Windowed);
                 handleAutoReplay();
             }
@@ -1635,6 +1636,7 @@ namespace osu.Game
             LocalConfig.SetValue(OsuSetting.GameplayLeaderboard, false);
             LocalConfig.SetValue(OsuSetting.FadePlayfieldWhenHealthLow, false);
             LocalConfig.SetValue(OsuSetting.HitLighting, false);
+            LocalConfig.SetValue(OsuSetting.MenuParallaxScale, 0.0f);
             LocalConfig.SetValue(OsuSetting.DimLevel, autoDimLevel ?? 1.0);
             LocalConfig.SetValue(OsuSetting.GameplayCursorSize, autoCursorSize ?? 1.0f);
             LocalConfig.SetValue(OsuSetting.ShowStoryboard, autoStoryboard ?? false);

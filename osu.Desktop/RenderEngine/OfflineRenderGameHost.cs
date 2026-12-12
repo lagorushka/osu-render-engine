@@ -4,7 +4,6 @@ using System.Drawing;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
-using System.Threading;
 using ManagedBass;
 using ManagedBass.Mix;
 using ManagedBass.Wasapi;
@@ -23,15 +22,17 @@ using osuTK.Graphics.ES30;
 namespace osu.Desktop.RenderEngine
 {
     /// <summary>
-    /// Изолированный оффлайн-хост osu!lazer (в духе danser):
-    /// - Работает в SingleThread с детерминированными виртуальными часами (шаг ровно 1/fps сек без ожидания реального времени).
-    /// - Останавливает живой BassWasapi и забирает ровно (sampleRate / fps) сэмплов напрямую из GlobalMixerHandle на каждом кадре.
-    /// - Читает готовые кадры напрямую с OpenGL backbuffer через GL.ReadPixels в OfflineFfmpegEncoder.
-    /// - Убирает окно позади всех остальных окон без захвата фокуса.
+    /// Изолированный оффлайн-хост osu!lazer (v2 — асинхронный PBO-захват + однопроходный FFmpeg):
+    /// - Работает в SingleThread с детерминированными виртуальными часами (шаг ровно 1/fps сек).
+    /// - Останавливает живой BassWasapi и снимает ровно (sampleRate / fps) сэмплов напрямую из GlobalMixerHandle.
+    /// - Читает готовые кадры с OpenGL backbuffer через тройную буферизацию PBO (GL_PIXEL_PACK_BUFFER) без GPU-столла.
+    /// - Убирает окно позади всех остальных окон без захвата фокуса и не ждёт DWM SwapBuffers.
     /// </summary>
     [SupportedOSPlatform("windows")]
     internal sealed class OfflineRenderGameHost : DesktopGameHost
     {
+        private const int pbo_count = 3;
+
         private readonly OfflineRenderOptions options;
         private readonly double frameDurationMs;
 
@@ -53,6 +54,26 @@ namespace osu.Desktop.RenderEngine
         private OfflineFfmpegEncoder? encoder;
         private bool windowPushedToBack;
         private int startupIdleTicks;
+        private int startupSwapsDone;
+
+        // Легковесные счётчики профилирования стадий кадра (логируются один раз в конце рендера)
+        private long profUpdateTicks;
+        private long profAudioTicks;
+        private long profDrawTicks;
+        private long profPboKickTicks;
+        private long profPboMapCopyTicks;
+        private long profSubmitTicks;
+        private long profFrames;
+        private long drawStartStamp;
+
+        // Кольцо из 3 OpenGL PBO для полностью асинхронного чтения backbuffer без GPU-столла
+        private int[]? pbos;
+        private int pboWidth;
+        private int pboHeight;
+        private int pboFrameBytes;
+        private int pboWriteIndex;
+        private int pboQueuedFrames;
+        private bool pboDisabled;
 
         public override IEnumerable<string> UserStoragePaths => new[]
         {
@@ -104,7 +125,7 @@ namespace osu.Desktop.RenderEngine
             Config.SetValue(FrameworkSetting.WindowMode, WindowMode.Windowed);
             Config.SetValue(FrameworkSetting.WindowedSize, new Size(options.Width, options.Height));
             // Не кладём Renderer в defaultOverrides, чтобы Bindable.IsDefault == false и ChooseAndSetupRenderer
-            // гарантированно выбрал OpenGL (для быстрого GL.ReadPixels с нулевой аллокацией).
+            // гарантированно выбрал OpenGL (для асинхронного PBO GL.ReadPixels).
             Config.SetValue(FrameworkSetting.Renderer, RendererType.OpenGL);
             Config.SetValue(FrameworkSetting.AudioUseExperimentalWasapi, true);
         }
@@ -172,8 +193,13 @@ namespace osu.Desktop.RenderEngine
             manualClock.CurrentTime += frameDurationMs;
             customClock.ProcessFrame();
 
+            bool rec = OsuGame.OfflineRecordingActive;
+            long t0 = rec ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
+
             // Выполняем полное обновление игровой логики на текущем виртуальном кадре
             base.UpdateFrame();
+
+            long t1 = rec ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
 
             // Сбрасываем очередь AudioThread, чтобы все хитсаунды/старт/скип трека,
             // вызванные на этом кадре, сразу попали в BassMix до снятия аудио-среза кадра
@@ -188,19 +214,38 @@ namespace osu.Desktop.RenderEngine
 
             // Возвращаем контекст потока UpdateThread для корректной работы ThreadSafety
             makeUpdateThreadCurrent?.Invoke();
+
+            if (rec)
+            {
+                long t2 = System.Diagnostics.Stopwatch.GetTimestamp();
+                profUpdateTicks += t1 - t0;
+                profAudioTicks += t2 - t1;
+                drawStartStamp = t2;
+            }
         }
 
         protected override void Swap()
         {
             if (OsuGame.OfflineRecordingActive)
             {
+                long tDrawEnd = System.Diagnostics.Stopwatch.GetTimestamp();
+                if (drawStartStamp != 0)
+                    profDrawTicks += tDrawEnd - drawStartStamp;
+                profFrames++;
+
                 captureOpenGLBackbuffer();
-                // На OpenGL не нужно ждать DWM SwapBuffers во время оффлайн-рендера
+                // На OpenGL с PBO не ждём DWM SwapBuffers и не делаем лишний синхронный GL.Flush на каждом кадре
                 if (ResolvedRenderer == RendererType.OpenGL)
-                {
-                    GL.Flush();
                     return;
-                }
+            }
+            else if (ResolvedRenderer == RendererType.OpenGL && startupSwapsDone >= 2)
+            {
+                // Во время загрузки карты/скина до начала записи тоже не тратим время на ожидание DWM SwapBuffers
+                return;
+            }
+            else
+            {
+                startupSwapsDone++;
             }
 
             base.Swap();
@@ -210,7 +255,22 @@ namespace osu.Desktop.RenderEngine
         {
             try
             {
+                drainAndDisposePbos();
                 encoder?.FinishAndMux();
+                if (profFrames > 0)
+                {
+                    double toMs = 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+                    Logger.Log(
+                        $"OfflineRender PROFILE ({profFrames} frames): " +
+                        $"update={profUpdateTicks * toMs / profFrames:F3}ms, " +
+                        $"audio={profAudioTicks * toMs / profFrames:F3}ms, " +
+                        $"draw={profDrawTicks * toMs / profFrames:F3}ms, " +
+                        $"pboKick={profPboKickTicks * toMs / profFrames:F3}ms, " +
+                        $"pboMapCopy={profPboMapCopyTicks * toMs / profFrames:F3}ms, " +
+                        $"submit={profSubmitTicks * toMs / profFrames:F3}ms",
+                        LoggingTarget.Runtime,
+                        LogLevel.Important);
+                }
             }
             finally
             {
@@ -253,8 +313,8 @@ namespace osu.Desktop.RenderEngine
                     hijackedMixerHandle = currentHandle.Value;
                     try
                     {
-                        // Останавливаем живой вывод BassWasapi — звук не идёт ни на колонки, ни в VB-Cable,
-                        // и никто кроме нашего цикла не читает сэмплы из GlobalMixerHandle!
+                        // Останавливаем живой вывод BassWasapi — звук не идёт на колонки,
+                        // и никто кроме нашего цикла не читает сэмплы из GlobalMixerHandle
                         BassWasapi.Stop(true);
                     }
                     catch
@@ -276,8 +336,7 @@ namespace osu.Desktop.RenderEngine
                 return;
             }
 
-            // Фолбэк: если на ПК вообще нет активного WASAPI-устройства, после нескольких тиков
-            // поднимаем BASS на виртуальном устройстве 0 (No Sound) и создаём decode-миксер сами.
+            // Фолбэк: если на ПК нет активного WASAPI-устройства, поднимаем BASS No-Sound decode-миксер
             if (hijackedMixerHandle == 0 && ++fallbackInitCounter == 30)
             {
                 try
@@ -322,7 +381,6 @@ namespace osu.Desktop.RenderEngine
             if (got < 0)
             {
                 Array.Clear(audioScratchBuffer, 0, bytesToPull);
-                got = bytesToPull;
             }
             else if (got < bytesToPull)
             {
@@ -349,6 +407,106 @@ namespace osu.Desktop.RenderEngine
             encoder.Start();
         }
 
+        private bool ensurePbos(int w, int h)
+        {
+            if (pboDisabled)
+                return false;
+
+            if (pbos != null && pboWidth == w && pboHeight == h)
+                return true;
+
+            drainAndDisposePbos();
+
+            try
+            {
+                int bytes = w * h * 4;
+                int[] created = new int[pbo_count];
+                GL.GenBuffers(pbo_count, created);
+                for (int i = 0; i < pbo_count; i++)
+                {
+                    if (created[i] == 0)
+                    {
+                        pboDisabled = true;
+                        GL.BindBuffer(BufferTarget.PixelPackBuffer, 0);
+                        return false;
+                    }
+                    GL.BindBuffer(BufferTarget.PixelPackBuffer, created[i]);
+                    GL.BufferData(BufferTarget.PixelPackBuffer, bytes, IntPtr.Zero, BufferUsageHint.StreamRead);
+                }
+                GL.BindBuffer(BufferTarget.PixelPackBuffer, 0);
+
+                pbos = created;
+                pboWidth = w;
+                pboHeight = h;
+                pboFrameBytes = bytes;
+                pboWriteIndex = 0;
+                pboQueuedFrames = 0;
+                Logger.Log($"OfflineRender: initialized {pbo_count}x async OpenGL PBOs ({w}x{h}, {bytes / 1024} KB each)", LoggingTarget.Runtime, LogLevel.Important);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Logger.Log($"OfflineRender: PBO init failed, falling back to sync ReadPixels: {ex.Message}", LoggingTarget.Runtime);
+                pboDisabled = true;
+                try { GL.BindBuffer(BufferTarget.PixelPackBuffer, 0); } catch { }
+                return false;
+            }
+        }
+
+        private unsafe void readbackPboSlot(int slotIndex)
+        {
+            if (pbos == null || encoder == null)
+                return;
+
+            long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
+            GL.BindBuffer(BufferTarget.PixelPackBuffer, pbos[slotIndex]);
+            IntPtr mapped = GL.MapBufferRange(BufferTarget.PixelPackBuffer, IntPtr.Zero, pboFrameBytes, BufferAccessMask.MapReadBit);
+            if (mapped != IntPtr.Zero)
+            {
+                byte[] buf = encoder.RentFrameBuffer();
+                if (buf.Length < pboFrameBytes)
+                    buf = new byte[pboFrameBytes];
+
+                fixed (byte* dst = buf)
+                    System.Buffer.MemoryCopy((void*)mapped, dst, buf.Length, pboFrameBytes);
+
+                GL.UnmapBuffer(BufferTarget.PixelPackBuffer);
+                long t1 = System.Diagnostics.Stopwatch.GetTimestamp();
+                profPboMapCopyTicks += t1 - t0;
+
+                encoder.SubmitVideoFrame(buf);
+                profSubmitTicks += System.Diagnostics.Stopwatch.GetTimestamp() - t1;
+            }
+        }
+
+        private void drainAndDisposePbos()
+        {
+            if (pbos == null)
+                return;
+
+            try
+            {
+                if (encoder != null && pboQueuedFrames > 0)
+                {
+                    int remaining = Math.Min(pboQueuedFrames, pbo_count - 1);
+                    int startIdx = (pboWriteIndex - remaining + pbo_count) % pbo_count;
+                    for (int i = 0; i < remaining; i++)
+                        readbackPboSlot((startIdx + i) % pbo_count);
+                }
+                GL.BindBuffer(BufferTarget.PixelPackBuffer, 0);
+                GL.DeleteBuffers(pbos.Length, pbos);
+            }
+            catch
+            {
+            }
+            finally
+            {
+                pbos = null;
+                pboQueuedFrames = 0;
+                pboWriteIndex = 0;
+            }
+        }
+
         private void captureOpenGLBackbuffer()
         {
             ensureEncoderStarted();
@@ -359,11 +517,33 @@ namespace osu.Desktop.RenderEngine
             int w = Math.Max(2, drawableSize.Width & ~1);
             int h = Math.Max(2, drawableSize.Height & ~1);
 
+            if (ensurePbos(w, h) && pbos != null)
+            {
+                long tk0 = System.Diagnostics.Stopwatch.GetTimestamp();
+                // 1. Асинхронно запускаем DMA-копирование текущего backbuffer в pbos[pboWriteIndex] (возвращается мгновенно!)
+                GL.BindBuffer(BufferTarget.PixelPackBuffer, pbos[pboWriteIndex]);
+                GL.ReadPixels(0, 0, w, h, PixelFormat.Rgba, PixelType.UnsignedByte, IntPtr.Zero);
+                profPboKickTicks += System.Diagnostics.Stopwatch.GetTimestamp() - tk0;
+
+                pboWriteIndex = (pboWriteIndex + 1) % pbo_count;
+                pboQueuedFrames++;
+
+                // 2. Когда кольцо заполнилось (кадр N-2 уже гарантированно на RAM-стороне) — читаем без GPU-столла!
+                if (pboQueuedFrames >= pbo_count)
+                {
+                    // Следующий слот для перезаписи и есть самый старый готовый кадр (N - (pbo_count - 1))
+                    readbackPboSlot(pboWriteIndex);
+                }
+
+                GL.BindBuffer(BufferTarget.PixelPackBuffer, 0);
+                return;
+            }
+
+            // Фолбэк на синхронный ReadPixels, если драйвер не поддержал PBO
             byte[] buf = encoder.RentFrameBuffer();
             if (buf.Length < w * h * 4)
                 buf = new byte[w * h * 4];
 
-            // Читаем напрямую из OpenGL backbuffer (быстро, ~0.5 мс, без перекрытия чужими окнами!)
             GL.ReadPixels(0, 0, w, h, PixelFormat.Rgba, PixelType.UnsignedByte, buf);
             encoder.SubmitVideoFrame(buf);
         }

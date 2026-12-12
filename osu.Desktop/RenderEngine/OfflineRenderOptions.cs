@@ -11,8 +11,10 @@ namespace osu.Desktop.RenderEngine
         public int Width { get; init; } = 1280;
         public int Height { get; init; } = 720;
         public string Encoder { get; init; } = "auto";
-        public int Crf { get; init; } = 20;
-        public int VideoBitrateKbps { get; init; } // 0 = CRF/CQ режим
+        public string Preset { get; init; } = "medium";
+        public int Crf { get; init; } = 18;
+        public int VideoBitrateKbps { get; init; } // 0 = чистый CRF/CQ режим
+        public int AudioBitrateKbps { get; init; } = 160;
 
         public static OfflineRenderOptions? TryParse(string[] args)
         {
@@ -27,8 +29,10 @@ namespace osu.Desktop.RenderEngine
                 Width = Math.Clamp(getInt(args, "--offline-width=", 1280), 320, 3840) & ~1,
                 Height = Math.Clamp(getInt(args, "--offline-height=", 720), 240, 2160) & ~1,
                 Encoder = (getArg(args, "--offline-encoder=") ?? "auto").ToLowerInvariant(),
-                Crf = Math.Clamp(getInt(args, "--offline-crf=", 20), 14, 35),
+                Preset = (getArg(args, "--offline-preset=") ?? "medium").ToLowerInvariant(),
+                Crf = Math.Clamp(getInt(args, "--offline-crf=", 18), 14, 35),
                 VideoBitrateKbps = Math.Max(0, getInt(args, "--offline-vbitrate=", 0)),
+                AudioBitrateKbps = Math.Clamp(getInt(args, "--offline-abitrate=", 160), 64, 320),
             };
         }
 

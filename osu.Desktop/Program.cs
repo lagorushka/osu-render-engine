@@ -34,6 +34,9 @@ namespace osu.Desktop
         [STAThread]
         public static void Main(string[] args)
         {
+            if (DifficultyProbe.TryRun(args))
+                return;
+
             // IMPORTANT DON'T IGNORE: For general sanity, velopack's setup needs to run before anything else.
             // This has bitten us in the rear before (bricked updater), and although the underlying issue from
             // last time has been fixed, let's not tempt fate.
@@ -122,7 +125,9 @@ namespace osu.Desktop
             {
                 gameName = !string.IsNullOrWhiteSpace(profileName) ? profileName : $"{base_game_name}-bot-render";
                 bool autoReplay = Array.Exists(args, a => a.StartsWith("--auto-replay=", StringComparison.Ordinal));
-                ensureRenderClientConfig(gameName, autoReplay);
+                int targetW = offlineOptions?.Width ?? 1280;
+                int targetH = offlineOptions?.Height ?? 720;
+                ensureRenderClientConfig(gameName, autoReplay, targetW, targetH);
             }
 
             var hostOptions = new HostOptions
@@ -175,7 +180,7 @@ namespace osu.Desktop
             }
         }
 
-        private static void ensureRenderClientConfig(string gameName, bool forceWindowed720p)
+        private static void ensureRenderClientConfig(string gameName, bool forceWindowed, int width, int height)
         {
             if (!OperatingSystem.IsWindows())
                 return;
@@ -191,10 +196,10 @@ namespace osu.Desktop
                     ["Renderer"] = "OpenGL",
                 };
 
-                if (forceWindowed720p)
+                if (forceWindowed)
                 {
                     desired["WindowMode"] = "Windowed";
-                    desired["WindowedSize"] = "1280x720";
+                    desired["WindowedSize"] = $"{width}x{height}";
                 }
 
                 var lines = File.Exists(configPath)
